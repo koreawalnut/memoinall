@@ -1,3 +1,27 @@
+let feedTagChoices = [];
+let feedTagMessage = "태그를 불러오는 중…";
+let feedTagRequest = 0;
+
+async function loadFeedTagChoices() {
+  const request = ++feedTagRequest;
+  try {
+    const {items} = await api("/api/tags/choices");
+    if (request !== feedTagRequest) return;
+    feedTagChoices = items;
+    feedTagMessage = "아직 검색할 태그가 없습니다.";
+  } catch (error) {
+    if (request !== feedTagRequest) return;
+    feedTagMessage = error.message;
+  }
+  if (state.filtersOpen) paintFeedTagChoices();
+}
+
+function paintFeedTagChoices() {
+  const query = $("#filterTagQuery").value.trim().replace(/^#/, "").toLowerCase();
+  const matches = feedTagChoices.filter(tag => tag.name.toLowerCase().includes(query));
+  renderFacetChips("#filterTagChoices", matches, "tag", feedTagChoices.length ? "일치하는 태그가 없습니다." : feedTagMessage);
+}
+
 function feedDocumentScope() {
   return {feed_query: state.q.trim(), tags: [...state.tags], person: state.person, since: state.since, until: state.until};
 }
@@ -43,6 +67,7 @@ function applyFeedSearch(filters) {
   clearTimeout(searchTimer);
   state.selected.clear();
   $("#q").value = state.q;
+  $("#filterTagQuery").value = "";
   $("#filterSince").value = state.since;
   $("#filterUntil").value = state.until;
   $("#savedSearches").open = false;
@@ -88,6 +113,7 @@ async function loadSavedSearches() {
 function bindSearchTools() {
   const dialog = $("#saveSearchDialog"), form = $("#saveSearchForm");
   let filters;
+  $("#filterTagQuery").oninput = paintFeedTagChoices;
   $("#documentFromSearch").onclick = useFeedResults;
   $("#saveSearch").onclick = () => {
     filters = {q: state.q.trim(), tags: [...state.tags], person: state.person, since: state.since, until: state.until};

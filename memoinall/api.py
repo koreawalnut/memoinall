@@ -1375,8 +1375,9 @@ def generation_candidates(
     return {"items": [generate.candidate(store.get_memo(m["id"])) for m in rows[:limit]], "has_more": len(rows) > limit}
 
 
+@app.get("/api/tags/choices")
 @app.get("/api/generate/tags")
-def generation_tags():
+def tag_filter_choices():
     return {"items": tags.filter_choices()}
 
 

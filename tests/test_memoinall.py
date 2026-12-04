@@ -132,6 +132,9 @@ def main() -> int:
     check("AND 실패 시 OR 낙하", len(search.search("결제 모듈 온보딩 채용 회고 데이터")) > 0)
     check("빈 질의 → 최근순", len(search.search("")) > 0)
     check("태그 필터", all("결제" in h["facets"].get("tag", []) for h in search.search("결제", tag="결제")))
+    scoped = search.search("온보딩", tags=["기획", "데이터"], pool=1)
+    check("태그 안에서 키워드·의미 후보를 각각 찾음",
+          [(h["id"], h["why"]) for h in scoped] == [(ids[5], "의미+키워드")], scoped)
     check("유사 메모", len(search.similar(ids[1])) > 0)
 
     # 상세 화면이 '걸린 대목' 을 본문에서 찾아 칠하려면, 청크가 본문과 공백만

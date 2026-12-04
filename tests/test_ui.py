@@ -144,6 +144,53 @@ def check_sidebar_tag_groups(page):
     print("OK sidebar shows registered tags first in saved order; adopting moves the tag and both groups filter together")
 
 
+def check_search_tag_picker(page):
+    def add(tags, day):
+        return store.add_memo("현장 실사 " + tags, created_at=day + "T09:00:00", enqueue_enrich=False)["id"]
+
+    match = add("#업무 #희귀태그", "2026-10-15")
+    other = add("#희귀태그", "2026-10-15")
+    add("#업무 #희귀태그", "2026-10-14")
+    store.add_memo("출장 예산 #업무 #희귀태그", created_at="2026-10-15T09:00:00", enqueue_enrich=False)
+    # 다른 태그를 더 많이 사용해 희귀태그를 사이드바 추천 24개 밖에 둔다.
+    frequent = " ".join(f"#A{i:02d}" for i in range(30))
+    for i in range(5):
+        store.add_memo(f"현장 실사 {i} #업무 {frequent}", enqueue_enrich=False)
+    page.reload()
+    expect(page.locator("#sidebarMyTags [data-v='업무']")).to_be_visible()
+    expect(page.locator("#sidebarAutoTags [data-v='희귀태그']")).to_have_count(0)
+    expect(page.locator("#filterTagChoices")).to_be_hidden()
+    page.locator("#q").fill("실사")
+    page.locator("#toggleFilters").click()
+    picker = page.get_by_role("group", name="검색할 태그")
+    picker.locator('[data-v="업무"]').click()
+    expect(page.locator('#sidebarMyTags [data-v="업무"]')).to_have_attribute("aria-pressed", "true")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator("aside")).to_be_hidden()
+    page.locator("#filterSince").fill("2026-10-15")
+    page.locator("#filterTagQuery").fill("#희귀")
+    expect(picker.locator("button")).to_have_count(1)
+    rare = picker.locator('[data-v="희귀태그"]')
+    rare.press("Enter")
+    expect(rare).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".card[data-id]")).to_have_count(1)
+    expect(page.locator(".card[data-id]")).to_have_attribute("data-id", str(match))
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.locator("#toggleFilters").click()
+    page.get_by_role("button", name="#업무 조건 해제", exact=True).click()
+    expect(page.locator(".card[data-id]")).to_have_count(2)
+    assert {int(v) for v in page.locator(".card[data-id]").evaluate_all("els => els.map(e => e.dataset.id)")} == {match, other}
+    expect(page.locator("#q")).to_have_value("실사")
+    page.locator("#toggleFilters").click()
+    expect(rare).to_have_attribute("aria-pressed", "true")
+    page.locator("#clear").click()
+    expect(page.locator("#filterTagQuery")).to_have_value("")
+    expect(rare).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#activeFilters")).to_be_hidden()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    print("OK detailed search intersects tags, query and dates on a narrow screen and can remove a single tag")
+
+
 def main():
     errors = []
     with TestClient(app) as client, sync_playwright() as playwright:
@@ -640,6 +687,7 @@ def main():
         assert saved["body"] == reference["body"] and "5102" not in saved["facets"]["tag"]
         print("OK imported issue numbers stay in the original text when explicitly tagging and untagging")
         check_sidebar_tag_groups(page)
+        check_search_tag_picker(page)
         page.locator('[data-tab="settings"]').click()
         page.locator('[data-prov="ollama"]').click()
         page.locator("#saveLlm").click()

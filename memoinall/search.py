@@ -21,40 +21,50 @@ def _vector_scores(query: str):
     return matrix @ qvec[0], meta
 
 
-def _vector_hits(scores, k: int) -> list[tuple[int, float, str]]:
+def _vector_hits(scores, k: int, scope=None) -> list[tuple[int, float, str]]:
     sims, meta = scores
     if not len(sims):
         return []
+    if scope is not None:
+        where, params = scope
+        allowed = {row["id"] for row in db.query(f"SELECT m.id FROM memos m WHERE {where}", params)}
+        indices = [i for i, (_, memo_id, _) in enumerate(meta) if memo_id in allowed]
+        if not indices:
+            return []
+        sims = sims[indices]
+        meta = [meta[i] for i in indices]
     k = min(k, sims.shape[0])
     idx = np.argpartition(-sims, k - 1)[:k]
     idx = idx[np.argsort(-sims[idx])]
     return [(meta[i][1], float(sims[i]), meta[i][2]) for i in idx]
 
 
-def _match(expr: str, k: int) -> list[int]:
+def _match(expr: str, k: int, scope) -> list[int]:
     if not expr:
         return []
+    where, params = scope
     try:
         rows = db.query(
-            "SELECT rowid, bm25(memo_fts, 1.0, 0.5) AS score FROM memo_fts "
-            "WHERE memo_fts MATCH ? ORDER BY score LIMIT ?",
-            (expr, k),
+            "SELECT memo_fts.rowid, bm25(memo_fts, 1.0, 0.5) AS score FROM memo_fts "
+            "JOIN memos m ON m.id=memo_fts.rowid "
+            f"WHERE memo_fts MATCH ? AND {where} ORDER BY score LIMIT ?",
+            (expr, *params, k),
         )
     except Exception:
         return []  # 구문 오류나는 질의는 벡터 쪽에 맡긴다
     return [int(r["rowid"]) for r in rows]
 
 
-def _fts_hits(query: str, k: int) -> list[int]:
+def _fts_hits(query: str, k: int, scope) -> list[int]:
     """AND 로 먼저 찾고, 빈약하면 OR 로 넓힌다.
 
     AND 결과를 앞에 두는 게 핵심이다. 전부 포함한 메모가 부분 일치보다
     항상 위에 오도록 순서로 우선순위를 표현한다(RRF 는 순위만 본다).
     """
-    strict = _match(textutil.ngram_query(query, "AND"), k)
+    strict = _match(textutil.ngram_query(query, "AND"), k, scope)
     if len(strict) >= max(3, k // 10):
         return strict
-    loose = _match(textutil.ngram_query(query, "OR"), k)
+    loose = _match(textutil.ngram_query(query, "OR"), k, scope)
     seen = set(strict)
     return strict + [mid for mid in loose if mid not in seen]
 
@@ -92,8 +102,12 @@ def search(
             m["why"] = "최근순"
         return memos
 
-    vec = _vector_hits(vector_scores if vector_scores is not None else _vector_scores(query), pool)
-    fts = _fts_hits(query, pool)
+    filters = dict(tag=tag, tags=tags, person=person, since=since, until=until)
+    scope = store.memo_filter_sql(**filters)
+    scores = vector_scores if vector_scores is not None else _vector_scores(query)
+    # 재사용하는 점수에는 앞 페이지를 읽은 뒤 보관되거나 삭제된 메모가 남을 수 있다.
+    vec = _vector_hits(scores, pool, scope if any(filters.values()) or vector_scores is not None else None)
+    fts = _fts_hits(query, pool, scope)
 
     # 같은 메모의 청크가 여러 번 뜨면 가장 좋은 것만 남긴다
     best_chunk: dict[int, tuple[float, str]] = {}
@@ -108,14 +122,10 @@ def search(
         return []
 
     ranked = sorted(fused.items(), key=lambda kv: -kv[1])
-    allowed = _filter_ids([mid for mid, _ in ranked], tag=tag, tags=tags, person=person,
-                          since=since, until=until)
 
     results: list[dict] = []
     vec_set, fts_set = set(vec_order), set(fts)
     for memo_id, score in ranked:
-        if memo_id not in allowed:
-            continue
         if offset:
             offset -= 1
             continue
@@ -127,6 +137,8 @@ def search(
         try:
             memo = store.get_memo(memo_id)
         except KeyError:
+            continue
+        if memo["archived"]:
             continue
         sim, chunk_text = best_chunk.get(memo_id, (0.0, ""))
         memo["score"] = round(score, 6)
@@ -170,27 +182,6 @@ def _why(by_vector: bool, by_keyword: bool) -> str:
     if by_vector:
         return "의미"
     return "키워드"
-
-
-def _filter_ids(ids: list[int], *, tag, person, since, until, tags=None) -> set[int]:
-    if not ids:
-        return set()
-    placeholders = ",".join("?" * len(ids))
-    sql = [f"SELECT m.id FROM memos m WHERE m.id IN ({placeholders}) AND m.archived=0"]
-    params: list = list(ids)
-    for name in store.tag_list(tag, tags):
-        sql.append("AND EXISTS(SELECT 1 FROM facets f WHERE f.memo_id=m.id AND f.kind='tag' AND f.value=?)")
-        params.append(name)
-    if person:
-        sql.append("AND EXISTS(SELECT 1 FROM facets f WHERE f.memo_id=m.id AND f.kind='person' AND f.value=?)")
-        params.append(person)
-    if since:
-        sql.append("AND m.created_at >= ?")
-        params.append(since)
-    if until:
-        sql.append("AND m.created_at <= ?")
-        params.append(until + "T23:59:59" if len(until) == 10 else until)
-    return {r["id"] for r in db.query(" ".join(sql), params)}
 
 
 def similar(memo_id: int, limit: int = 8) -> list[dict]:

@@ -47,7 +47,7 @@
   .side-h { font-size: 13.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 6px; }
   .chips { display: flex; flex-wrap: wrap; gap: 5px; }
   #sidebarAutoGroup { margin-top: 18px; }
-  #tags .chips button { max-width: 100%; overflow-wrap: anywhere; }
+  #tags .chips button, #filterTagChoices button { max-width: 100%; overflow-wrap: anywhere; }
   .chip {
     background: var(--panel-2); border: 1px solid var(--line); color: var(--dim);
     border-radius: 999px; padding: 2px 9px; font-size: 13.5px; cursor: pointer;
@@ -142,6 +142,8 @@
   .feed-heading h3 { margin: 0; font-size: 15px; font-weight: 600; }
   .filter-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
   .filter-panel .row:last-child { margin-bottom: 0; }
+  #filterTagQuery { min-width: 0; max-width: 100%; }
+  #filterTagChoices { max-height: 8rem; overflow-y: auto; padding: 4px; margin-bottom: 8px; }
   .capture-options { margin-top: 6px; font-size: 13.5px; color: var(--dim); }
   summary { cursor: pointer; }
   .card:has(.memo-select:checked) { border-color: var(--accent); }
@@ -529,6 +531,12 @@
       <section id="askPanel" class="ask-panel" aria-live="polite" aria-label="AI 답변" hidden></section>
       <details id="savedSearches" class="capture-options" hidden><summary>저장된 검색</summary><div id="savedSearchList"></div></details>
       <div id="feedFilters" class="filter-panel" hidden>
+        <div class="row">
+          <label for="filterTagQuery">태그</label>
+          <input id="filterTagQuery" type="search" placeholder="태그 이름 찾기" aria-controls="filterTagChoices" />
+          <span class="meta">여러 개를 고르면 모두 포함된 메모를 찾습니다.</span>
+        </div>
+        <div id="filterTagChoices" class="chips" role="group" aria-label="검색할 태그"></div>
         <div class="row">
           <label for="filterSince">작성일</label><input id="filterSince" type="date" aria-label="작성 시작일" />
           <label for="filterUntil">부터</label><input id="filterUntil" type="date" aria-label="작성 종료일" />
@@ -1365,7 +1373,11 @@ function resetFeed() {
   state.offset = 0; state.selected.clear(); state.selecting = false;
   return render();
 }
-$("#toggleFilters").onclick = () => { state.filtersOpen = !state.filtersOpen; paintFeedTools(); };
+$("#toggleFilters").onclick = () => {
+  state.filtersOpen = !state.filtersOpen;
+  paintFeedTools();
+  if (state.filtersOpen) loadFeedTagChoices();
+};
 $("#toggleSelection").onclick = () => {
   state.selecting = !state.selecting;
   if (!state.selecting) state.selected.clear();
@@ -1524,7 +1536,7 @@ function toggleTagFilter(name) {
 }
 
 // ---------------------------------------------------------------- 사이드바
-function renderSidebarChips(selector, items, key) {
+function renderFacetChips(selector, items, key, emptyText = "") {
   const group = $(selector);
   const html = items.map(item => {
     const value = item.name ?? item.value;
@@ -1532,7 +1544,7 @@ function renderSidebarChips(selector, items, key) {
     const style = item.color ? "tagchip t-" + esc(item.color) : "chip";
     const prefix = key === "tag" ? "#" : "@";
     return `<button type="button" class="${style}${active ? " on" : ""}" data-k="${key}" data-v="${esc(value)}" aria-pressed="${active}">${prefix}${esc(value)}<span class="n">${item.count}</span></button>`;
-  }).join("") || (key === "person" ? '<span class="status">없음</span>' : "");
+  }).join("") || (emptyText ? `<span class="status">${esc(emptyText)}</span>` : "");
   if (group.innerHTML !== html) {
     const focused = group.contains(document.activeElement) ? document.activeElement.dataset.v : null;
     group.innerHTML = html;
@@ -1541,7 +1553,7 @@ function renderSidebarChips(selector, items, key) {
 }
 
 $("#sidebarTagSetup").onclick = openTagSettings;
-$("#tags").onclick = event => {
+$("#tags").onclick = $("#filterTagChoices").onclick = event => {
   const chip = event.target.closest('[data-k="tag"]');
   if (chip) toggleTagFilter(chip.dataset.v);
 };
@@ -1555,15 +1567,16 @@ $("#people").onclick = event => {
 let sidebarRequest = 0;
 async function loadSidebar() {
   const request = ++sidebarRequest;
+  if (state.tab === "feed" && state.filtersOpen) loadFeedTagChoices();
   const [tags, people, stats] = await Promise.all([
     api("/api/tags?suggested_limit=24"), api("/api/facets/person?limit=16"), api("/api/stats"),
   ]);
   if (request !== sidebarRequest) return;
-  renderSidebarChips("#sidebarMyTags", tags.items, "tag");
-  renderSidebarChips("#sidebarAutoTags", tags.suggested, "tag");
+  renderFacetChips("#sidebarMyTags", tags.items, "tag");
+  renderFacetChips("#sidebarAutoTags", tags.suggested, "tag");
   $("#sidebarTagSetup").hidden = tags.items.length > 0;
   $("#sidebarAutoGroup").hidden = !tags.suggested.length;
-  renderSidebarChips("#people", people.items, "person");
+  renderFacetChips("#people", people.items, "person", "없음");
   state.llmReady = !!stats.llm_enabled;
   paintAskButton();
 
@@ -1706,6 +1719,7 @@ function paintFeedTools() {
     ...(state.until ? [{ label: state.until + "까지", key: "until" }] : []),
   ];
   $("#feedFilters").hidden = !state.filtersOpen;
+  if (state.filtersOpen) paintFeedTagChoices();
   $("#toggleFilters").setAttribute("aria-expanded", String(state.filtersOpen));
   $("#toggleFilters").textContent = "상세 검색" + (filters.length ? ` (${filters.length})` : "");
   $("#clear").hidden = !state.q.trim() && !filters.length;

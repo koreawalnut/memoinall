@@ -329,6 +329,25 @@ def tag_list(tag: str | None = None, tags: list[str] | None = None) -> list[str]
     return out
 
 
+def memo_filter_sql(*, tag=None, tags=None, person=None, since=None, until=None, archived=False):
+    """목록과 검색에 공통으로 적용할 memos m의 조건과 바인딩 값."""
+    clauses = ["m.archived=?"]
+    params = [int(archived)]
+    for name in tag_list(tag, tags):
+        clauses.append("m.id IN (SELECT memo_id FROM facets WHERE kind='tag' AND value=?)")
+        params.append(name)
+    if person:
+        clauses.append("m.id IN (SELECT memo_id FROM facets WHERE kind='person' AND value=?)")
+        params.append(person)
+    if since:
+        clauses.append("m.created_at >= ?")
+        params.append(since)
+    if until:
+        clauses.append("m.created_at <= ?")
+        params.append(until + "T23:59:59" if len(until) == 10 else until)
+    return " AND ".join(clauses), params
+
+
 def list_memos(
     *,
     limit: int = 50,
@@ -341,27 +360,10 @@ def list_memos(
     archived: bool = False,
     ids_only: bool = False,
 ) -> list[dict]:
-    sql = ["SELECT m.id FROM memos m" if ids_only else "SELECT m.* FROM memos m"]
-    params: list = []
-    # 태그를 여러 개 주면 전부 달린 메모만 — 조건은 좁히라고 있는 것이다.
-    for i, name in enumerate(tag_list(tag, tags)):
-        sql.append(f"JOIN facets t{i} ON t{i}.memo_id=m.id AND t{i}.kind='tag' AND t{i}.value=?")
-        params.append(name)
-    if person:
-        sql.append("JOIN facets p ON p.memo_id=m.id AND p.kind='person' AND p.value=?")
-        params.append(person)
-    sql.append("WHERE m.archived=?")
-    params.append(1 if archived else 0)
-    if since:
-        sql.append("AND m.created_at >= ?")
-        params.append(since)
-    if until:
-        sql.append("AND m.created_at <= ?")
-        params.append(until + "T23:59:59" if len(until) == 10 else until)
-    sql.append("ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT ? OFFSET ?")
-    params.extend([limit, offset])
-
-    rows = db.query(" ".join(sql), params)
+    where, params = memo_filter_sql(tag=tag, tags=tags, person=person, since=since, until=until, archived=archived)
+    columns = "m.id" if ids_only else "m.*"
+    rows = db.query(f"SELECT {columns} FROM memos m WHERE {where} "
+                    "ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT ? OFFSET ?", [*params, limit, offset])
     if ids_only:
         return [dict(row) for row in rows]
     out = []
