@@ -670,6 +670,7 @@
       <button class="btn-ctrl" id="btnPrev" onclick="moveSlide(-1)" style="display:none;">◀ 이전</button>
       <button class="btn-ctrl" id="btnNext" onclick="moveSlide(1)" style="display:none;">다음 ▶</button>
       <button class="btn-ctrl" id="btnToggleGuide" onclick="toggleGuides()">💡 캡처/발표 가이드 숨기기</button>
+      <button class="btn-ctrl" id="btnExportHtml" onclick="exportSelfContainedHtml()">💾 이미지 포함 HTML 저장</button>
       <button class="btn-ctrl" onclick="window.print()">🖨️ PDF / 인쇄 저장</button>
     </div>
   </header>
@@ -1626,19 +1627,24 @@
     }
 
     // 3. 캡처 슬롯: 클릭 또는 드래그앤드롭으로 즉시 이미지 삽입 (브라우저 로컬 미리보기)
+    const isExportedDoc = document.documentElement.dataset.exported === '1';
     document.querySelectorAll('.screenshot-slot').forEach((slot) => {
       const fileInput = slot.querySelector('input[type="file"]');
       const imgEl = slot.querySelector('img.preview-img');
       const changeBtn = slot.querySelector('.slot-change-btn');
       const slotKey = 'memoinall_contest_slot_' + slot.dataset.slot;
 
-      try {
-        const saved = localStorage.getItem(slotKey);
-        if (saved) {
-          imgEl.src = saved;
-          slot.classList.add('has-image');
-        }
-      } catch (_) {}
+      if (!isExportedDoc && !slot.classList.contains('has-image')) {
+        try {
+          const saved = localStorage.getItem(slotKey);
+          if (saved) {
+            imgEl.src = saved;
+            slot.classList.add('has-image');
+          }
+        } catch (_) {}
+      }
+
+      if (!fileInput) return;
 
       function loadFile(file) {
         if (!file || !file.type.startsWith('image/')) return;
@@ -1659,10 +1665,12 @@
         }
       });
 
-      changeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        fileInput.click();
-      });
+      if (changeBtn) {
+        changeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          fileInput.click();
+        });
+      }
 
       fileInput.addEventListener('change', () => {
         if (fileInput.files && fileInput.files[0]) {
@@ -1687,6 +1695,65 @@
         }
       });
     });
+
+    // 4. 이미지를 HTML 내부(Base64)에 직접 포함해 단일 파일로 저장 (Teams/타인 PC 공유용)
+    function exportSelfContainedHtml() {
+      const liveSlots = Array.from(document.querySelectorAll('.screenshot-slot'));
+      const embeddedCount = liveSlots.filter((s) => {
+        const img = s.querySelector('img.preview-img');
+        return img && img.getAttribute('src') && img.getAttribute('src').startsWith('data:image/');
+      }).length;
+
+      const doc = document.documentElement.cloneNode(true);
+      doc.setAttribute('data-exported', '1');
+      const clonedBody = doc.querySelector('body');
+      if (clonedBody) clonedBody.classList.remove('mode-slide');
+
+      const clonedBtnScroll = doc.querySelector('#btnScrollMode');
+      const clonedBtnSlide = doc.querySelector('#btnSlideMode');
+      const clonedBtnPrev = doc.querySelector('#btnPrev');
+      const clonedBtnNext = doc.querySelector('#btnNext');
+      const clonedCounter = doc.querySelector('#slideCounter');
+      const clonedExportBtn = doc.querySelector('#btnExportHtml');
+      if (clonedBtnScroll) clonedBtnScroll.classList.add('active');
+      if (clonedBtnSlide) clonedBtnSlide.classList.remove('active');
+      if (clonedBtnPrev) clonedBtnPrev.style.display = 'none';
+      if (clonedBtnNext) clonedBtnNext.style.display = 'none';
+      if (clonedCounter) clonedCounter.textContent = `총 ${slides.length}장`;
+      if (clonedExportBtn) clonedExportBtn.remove();
+
+      const clonedSlots = Array.from(doc.querySelectorAll('.screenshot-slot'));
+      liveSlots.forEach((liveSlot, i) => {
+        const liveImg = liveSlot.querySelector('img.preview-img');
+        const clonedSlot = clonedSlots[i];
+        if (!clonedSlot) return;
+        const src = liveImg ? liveImg.getAttribute('src') : '';
+        if (src && src.startsWith('data:image/')) {
+          const clonedImg = clonedSlot.querySelector('img.preview-img');
+          if (clonedImg) clonedImg.setAttribute('src', src);
+          clonedSlot.classList.add('has-image');
+          clonedSlot.style.cursor = 'default';
+          clonedSlot.querySelector('.slot-placeholder')?.remove();
+          clonedSlot.querySelector('.slot-change-btn')?.remove();
+          clonedSlot.querySelector('input[type="file"]')?.remove();
+        }
+      });
+
+      const html = '<!DOCTYPE html>\n' + doc.outerHTML;
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'memoinall-guide.html';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+      if (embeddedCount === 0) {
+        alert('아직 넣은 이미지가 없어 빈 슬롯 상태로 저장되었습니다. 캡처 이미지를 먼저 넣은 뒤 다시 저장해 주세요.');
+      }
+    }
   </script>
 </body>
 </html>
